@@ -22,7 +22,7 @@ pub fn pretty(text: &str) -> Option<String> {
 
     let mut reader = Reader::from_str(text);
     reader.config_mut().trim_text(false);
-    let mut writer = Writer::new_with_indent(Vec::with_capacity(text.len() + 64), b' ', 2);
+    let mut writer = Writer::new_with_indent(Vec::with_capacity(text.len() + 64), ' ', 2);
     let mut depth = 0usize;
     let mut roots = 0usize;
 

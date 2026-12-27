@@ -108,7 +108,7 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      # ring assembles its x86_64 primitives with nasm on Windows.
+      # aws-lc-rs assembles its x86_64 primitives with nasm on Windows.
       - name: Install nasm
         if: matrix.target == 'x86_64-pc-windows-msvc'
         uses: ilammy/setup-nasm@72793074d3c8cdda771dba85f6deafe00623038b # v1.5.2
