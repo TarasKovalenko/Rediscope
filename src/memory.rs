@@ -28,7 +28,7 @@ struct Bucket {
 
 impl Bucket {
     fn mean(self) -> Option<f64> {
-        (self.sampled > 0).then(|| self.bytes as f64 / self.sampled as f64)
+        (self.sampled > 0).then_some(self.bytes as f64 / self.sampled as f64)
     }
 }
 

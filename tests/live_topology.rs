@@ -9,7 +9,7 @@ use rediscope::{
 use std::{
     net::TcpListener,
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Child, Command},
     time::Duration,
 };
 struct Server {
@@ -26,6 +26,23 @@ impl Drop for Server {
 }
 impl Server {
     async fn start(cluster: bool, sentinel: Option<u16>) -> Self {
+        // Newer servers (seen with 8.12) refuse cluster mode unless the
+        // unauthenticated bus port is acknowledged. That is fine here, as the
+        // servers only listen on loopback. Older ones exit on the unknown
+        // directive, so those start without it.
+        if cluster
+            && let Ok(server) =
+                Self::launch(true, sentinel, "cluster-bus-port-protected-mode no\n").await
+        {
+            return server;
+        }
+        Self::launch(cluster, sentinel, "")
+            .await
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Start one server and wait until it answers, or report why it did not.
+    async fn launch(cluster: bool, sentinel: Option<u16>, extra: &str) -> Result<Self, String> {
         let port = (18000..28000)
             .find(|p| {
                 TcpListener::bind(("127.0.0.1", *p)).is_ok()
@@ -42,6 +59,7 @@ impl Server {
         if cluster {
             config.push_str("cluster-enabled yes\ncluster-config-file nodes.conf\ncluster-node-timeout 500\ncluster-require-full-coverage no\n");
         }
+        config.push_str(extra);
         if let Some(primary) = sentinel {
             config.push_str(&format!("sentinel monitor test-primary 127.0.0.1 {primary} 1\nsentinel down-after-milliseconds test-primary 500\n"));
         }
@@ -52,13 +70,18 @@ impl Server {
         if sentinel.is_some() {
             cmd.arg("--sentinel");
         }
+        let log = dir.join("server.log");
+        let out = std::fs::File::create(&log).unwrap();
         let child = cmd
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(out.try_clone().unwrap())
+            .stderr(out)
             .spawn()
             .expect("redis-server must be installed");
-        let server = Self { child, port, dir };
+        let mut server = Self { child, port, dir };
         for _ in 0..100 {
+            if server.child.try_wait().unwrap().is_some() {
+                break;
+            }
             if let Ok(mut c) = redis::Client::open(("127.0.0.1", port))
                 .unwrap()
                 .get_multiplexed_async_connection()
@@ -68,11 +91,12 @@ impl Server {
                     .await
                     .is_ok()
             {
-                return server;
+                return Ok(server);
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!("redis-server did not start")
+        let log = std::fs::read_to_string(&log).unwrap_or_default();
+        Err(format!("redis-server did not start:\n{log}"))
     }
     async fn raw(&self) -> redis::aio::MultiplexedConnection {
         redis::Client::open(("127.0.0.1", self.port))
@@ -652,17 +676,24 @@ async fn failover(sentinel: &Server, replica: &Server) {
                 .is_ok();
         }
         if started {
-            let role: Vec<redis::Value> = redis::cmd("ROLE")
-                .query_async(&mut replica.raw().await)
-                .await
-                .unwrap();
-            if matches!(role.first(), Some(redis::Value::BulkString(b)) if b == b"master") {
+            // Sentinel kills the replica's clients as it promotes it, so a poll
+            // can lose its connection. Ask again on the next round.
+            if let Ok(role) = role(replica).await
+                && matches!(role.first(), Some(redis::Value::BulkString(b)) if b == b"master")
+            {
                 return;
             }
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("Sentinel never failed over to {}", replica.port);
+}
+
+async fn role(server: &Server) -> redis::RedisResult<Vec<redis::Value>> {
+    let mut c = redis::Client::open(("127.0.0.1", server.port))?
+        .get_multiplexed_async_connection()
+        .await?;
+    redis::cmd("ROLE").query_async(&mut c).await
 }
 
 /// The node a `MONITOR` line naming `needle` came from, if one arrived.
