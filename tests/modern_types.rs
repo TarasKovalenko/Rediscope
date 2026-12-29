@@ -89,9 +89,11 @@ async fn hash_fields_carry_their_own_ttls() {
         .await
         .unwrap();
 
+    // Dragonfly (seen with 2.2.1) reports one second more than was asked for.
+    let extra = i64::from(common::flavor() == common::Flavor::Dragonfly);
     let ttl_of = |rows: &[Row], field: &str| rows.iter().find(|r| r.id == field).unwrap().ttl;
     let read = rows(c.read_value(&key, KeyType::Hash).await.unwrap());
-    assert!(matches!(ttl_of(&read, "a"), Some(t) if (95..=100).contains(&t)));
+    assert!(matches!(ttl_of(&read, "a"), Some(t) if (95..=100 + extra).contains(&t)));
     assert_eq!(ttl_of(&read, "b"), None);
 
     c.set_field_ttl(&key, "b", Some(50)).await.unwrap();
@@ -106,7 +108,7 @@ async fn hash_fields_carry_their_own_ttls() {
     }
     let read = rows(c.read_value(&key, KeyType::Hash).await.unwrap());
     assert_eq!(ttl_of(&read, "a"), None);
-    assert!(matches!(ttl_of(&read, "b"), Some(t) if (45..=50).contains(&t)));
+    assert!(matches!(ttl_of(&read, "b"), Some(t) if (45..=50 + extra).contains(&t)));
     assert_eq!(ttl_of(&read, "c"), None);
 
     // The key keeps no expiry of its own.
